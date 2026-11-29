@@ -46,3 +46,6 @@ Other artefacts: `docs/final_validation_report.json` regenerated for 2.2 after t
 
 ## Relevance diagnostics (no behaviour change)
 - Added `relevance_status` per client update (logged per round), `relevance_status_summary`, episode-boundary diagnostics (`episode_boundary_diagnostics`), and three additive keys in the statistics mass balance. rho_sem/rho_svc/M/weights/attribution/settlement/config unchanged. See `docs/RELEVANCE_DIAGNOSTICS.md`.
+
+## Update-window diagnostics (no behaviour change)
+- Added observational per-AUV window counters (`environment/window_diagnostics.py`), per-update `diag` metadata (noise std, episode/step), `created_log`, `window_diag` in aggregation history, `update_diagnostics_<tag>.json`, and `partial_window_diag_discarded`. No formula, hyper-parameter, schedule, reward, workload, manifest or configuration change. See `docs/RELEVANCE_DIAGNOSTICS.md`.

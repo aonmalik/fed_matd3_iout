@@ -29,3 +29,35 @@ Undefined is never reported as zero relevance. (As before, `M` itself is 0 when 
 - It does not diagnose *why* a policy collected nothing, nor whether trained policies (500-episode protocol) behave differently from the 5-episode pilot; that needs a later-checkpoint probe (not run).
 - Discarded partial windows and censored batches are reported, not recovered or re-attributed. Late deliveries after claim-by-age remain unattributed (existing design limitation).
 - The reference-policy measurements in `docs/final_validation_report.json` remain descriptive and were not regenerated.
+
+## Update-window diagnostics for the relevance-evidence run (observational only)
+Added to measure *why* relevance evidence is rarely available during training. Every field is observational: none is read by the environment dynamics, rewards, policies, `rho_sem`, `rho_svc`, `M`, `Z`, clipping, normalisation or aggregation. Exploration scheduling, hyper-parameters, workload, the Protocol 2.2 manifest and configuration are untouched. Counters live in `environment/window_diagnostics.py` (plain per-AUV numpy counters, one increment per event).
+
+**Where it is recorded.** Per created update: `proto.created_log` (one row per CREATED update, including ones that never resolve) → `update_diagnostics_<tag>.json` next to the aggregation history (`{"created": [...], "settled": [...]}`; join on `uid`). Per aggregated update: `aggregation_history_<tag>.json[i]["window_diag"]` (same dict, aligned with `clients`/`updates`/`relevance_status`). Existing fields kept unchanged: `relevance_status`, `cf_rel_tv`, `cf_rel_effect`, `episode_boundary_diagnostics` (now also `partial_window_diag_discarded` per reset).
+
+| field (in `diag`) | meaning |
+|---|---|
+| `noise_std` | exploration-noise std in force in the training episode that created the update (`NoiseSchedule.std(episode)`; taken from the trainer, not recomputed) |
+| `train_episode` | trainer episode index (0-based) at creation |
+| `env_episode_id` | environment episode id (equals `UpdatePacket.episode_id`; increments on every reset) |
+| `episode_step` | environment step within that episode when the window was closed/update created |
+| `t_created` | global simulated time of creation (s) |
+| `fresh_steps` | environment steps in the window (since this AUV's previous update in the same episode, or since the episode start) |
+| `fresh_coll_mbit` | Mbit this AUV collected in the window |
+| `collect_events` | hover steps in which the AUV actually took data (units > 0) |
+| `hover_steps` | hover/service steps of the AUV (with or without data) |
+| `visits_started` | times the AUV entered r_dc of its target and began hovering (agrees in total with the per-sensor `visits`) |
+| `fresh_owned_overflow_mbit` | overflow Mbit at sensors this AUV owned in the window |
+| `total_overflow_mbit` | overflow Mbit over ALL sensors (owned or not) accumulated over THIS AUV's own window. Because AUV windows close asynchronously, `total_overflow_mbit` values are directly comparable across AUVs only when their windows cover the same simulation interval. Equal `fresh_steps` alone is insufficient if the windows start at different times. The network total over an interval is not the sum over AUVs |
+| `oldest_open_age_before_claim_s` / `..._after_claim_s` | age (s since collection) of this AUV's oldest unclaimed batch just before / after the mature batches were claimed; `null` if none |
+
+`fresh_*` counters describe only the time since the AUV's previous update was created. Statistics handed back by a rejected/expired update are part of `stats` (and `coll_mbit`/`owned_loss_mbit`) but are not added to the fresh counters; so `fresh_coll_mbit <= stats["coll_mbit"]`, with equality when nothing was returned. `fresh_coll_mbit` and `fresh_owned_overflow_mbit` are therefore deliberate re-counts of existing statistics under "fresh" semantics (needed to reconcile with network totals), not duplicates. Reset lifecycle (`MultiAUVIoUTEnv.reset`): the old episode's partial counters are captured and logged in `episode_boundary_diagnostics` first (one record per reset), then `WindowDiagnostics.reset()` zeroes every per-AUV counter and `_last_diag` is cleared before the new episode's first step.
+
+**Not established:** these counters measure what happened; they do not say why a policy behaved as it did, do not show that relevance helps learning, and one seed cannot support any statistical claim.
+
+### Suggested bounded diagnostic run (not launched)
+```bash
+python scripts/train_federated.py --method s3a_fedmatd3 --seeds 0 --episodes 200 \
+    --out results/diag_protocol22_s3a_seed0_200ep
+```
+Default Protocol 2.2 configuration (no overrides). Estimated ~12 s/episode measured for this method, i.e. about 40 minutes plus periodic evaluation (every 50 episodes) and checkpoints (every 25 episodes, each also writing the diagnostics files). Read-out: per noise phase (episodes 0–49, 50–99, 100–149, 150–199) the fractions of updates by `relevance_status`, `fresh_coll_mbit == 0` updates, `collect_events`, `visits_started`, oldest-open-batch ages, owned versus total overflow, and `cf_rel_tv`.

@@ -61,6 +61,8 @@ class FederatedProtocol:
         self.stats_disposition = {"consumed": 0, "returned": 0, "discarded_episode": 0}
         self.stats_mass = {d: {k: 0.0 for k in _ACC_KEYS} for d in self.stats_disposition}
         self.update_log: list[dict] = []                           # one row per settled update
+        self.created_log: list[dict] = []                          # one row per CREATED update (diagnostic window metadata; includes unresolved ones)
+        self.diag_context: dict = {}                               # set by the trainer each episode: {"train_episode", "noise_std"} (observational)
         self.rejected_bytes = 0.0                                  # uplink bytes of updates that ended REJECTED
         self.expired_bytes = 0.0                                   # uplink bytes (possibly partial) of EXPIRED updates
 
@@ -147,6 +149,11 @@ class FederatedProtocol:
                         c.stats["retries"] += 1                    # an upload attempted after >= 1 consecutive failure
                     c._defer_open = False
                     pkt = c.make_update(t, env.pop_window_stats(i), env.episode_id)
+                    take = getattr(env, "take_window_diag", None)
+                    pkt.diag = {"noise_std": self.diag_context.get("noise_std"), "train_episode": self.diag_context.get("train_episode"),
+                                "env_episode_id": int(env.episode_id), "episode_step": getattr(env, "step_idx", None), "t_created": float(t),
+                                **((take(i) if take else None) or {})}
+                    self.created_log.append({"uid": pkt.uid, "client": pkt.client_id, "diag": dict(pkt.diag)})
                     pkt.transition(UpdateStatus.UPLOADING, t)
                     pkt.t_upload_start = t
                     c.upload = ModelTransfer("upload", pkt.size_bytes, pkt, t_start=t)
