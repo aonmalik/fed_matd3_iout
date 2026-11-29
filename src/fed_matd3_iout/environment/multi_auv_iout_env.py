@@ -27,6 +27,7 @@ from ..allocation.task_allocator import TaskAllocator
 from ..communication.acoustic_channel import AcousticLink
 from ..communication.packet_delivery import LinkProcess, LinkState
 from ..semantic.attribution import BatchBook
+from .window_diagnostics import WindowDiagnostics
 from ..semantic.mission_criticality import build_categories, mean_semantic_value_density
 from ..semantic.semantic_utility import UtilityLedger
 from ..utils.seed import make_rng
@@ -81,6 +82,8 @@ class MultiAUVIoUTEnv:
         self.episode_id = 0
         self.maturity_eps = float(cfg["federated"]["maturity_eps"])
         self.book: BatchBook | None = None
+        self.diag = WindowDiagnostics(self.M)      # observational window counters (environment/window_diagnostics.py); never read by the dynamics
+        self._last_diag: list = [None] * self.M
         self.censored_V_total = 0.0            # unclaimed collected value discarded at episode resets (diagnostic)
         self.stats_returned = 0                # window-statistics returns merged / refused (diagnostics)
         self.stats_refused_episode = 0
@@ -94,7 +97,9 @@ class MultiAUVIoUTEnv:
         cfg, e = self.cfg, self.cfg["env"]
         s = cfg["seeds"]
         if self.book is not None:                                  # censor the previous episode's unclaimed batches
-            self._log_episode_boundary()                           # diagnostics only: records what the next two lines discard
+            # Reset lifecycle (diagnostics): (1) the OLD episode's partial counters are captured and (2) recorded here, BEFORE anything is
+            # cleared; (3) they are zeroed further below, once the new episode's window statistics are initialised.
+            self._log_episode_boundary()
             self.book.reset_episode()
             self.censored_V_total += self.book.censored_V
         self.episode_id += 1
@@ -146,6 +151,8 @@ class MultiAUVIoUTEnv:
         # accumulated here: they come from BatchBook.claim() when an update is created, and are only re-filled by
         # return_window_stats() when a non-committed update hands its statistics back (same episode only).
         self.win = {k: np.zeros(self.M) for k in self.WINDOW_KEYS}
+        self.diag.reset()                          # (3) zero all per-AUV diagnostic counters (the old values were logged at the top of reset())
+        self._last_diag = [None] * self.M          # (5) no closed-window record of the old episode may be read in the new one
         self._prev_comm_e = np.zeros(self.M)       # audit fix: energy-delta baseline must restart with the new EnergyAccount
         self.need_alloc = set(range(self.M))
         self.comm_tx_s = np.zeros(self.M)
@@ -254,6 +261,8 @@ class MultiAUVIoUTEnv:
             if loss > 0 and s.owner >= 0:
                 self.win["owned_loss_mbit"][s.owner] += loss * self.q
                 self._loss_owned_step[s.owner] += loss
+            if loss > 0:
+                self.diag.overflow(loss * self.q, s.owner)
         # 2) goal updates + allocation events
         for a in self.auvs:
             self._update_mode(a)
@@ -298,6 +307,7 @@ class MultiAUVIoUTEnv:
                     a.hover_left = min(h, int(e["max_hover_steps"]))
                     a.hover_sensor = a.target
                     s.visits += 1
+                    self.diag.visit(a.aid)
             if a.hover_left > 0:
                 collected_units[i] = self._service(a, t)
                 a.hover_steps += 1
@@ -364,6 +374,7 @@ class MultiAUVIoUTEnv:
             self.rew_comp_sum[k] += float(v)
         self.step_idx += 1
         self.win["steps"] += 1
+        self.diag.step()
         truncated = self.step_idx >= self.T
         in_transit = np.array([a.hover_left == 0 and self.goal_pos(a.aid) is not None for a in self.auvs])
         info = {"state": self.state(), "in_transit": in_transit, "links": self.links, "r_team": r_team, "r_local": r_loc,
@@ -423,6 +434,7 @@ class MultiAUVIoUTEnv:
         a.served_units += units
         a.service_time_s += self.dt if units > 0 else 0.0
         self.win["coll_mbit"][a.aid] += mbit
+        self.diag.collect(a.aid, mbit, units)
         self.collected_units_by_auv[a.aid] += units
         self.energy.rx[a.aid] += float(self.cfg["acoustic"]["rx_power_w"]) * (mbit / max(self.sensor_rate, 1e-12))
         s.last_served_step = t
@@ -532,11 +544,23 @@ class MultiAUVIoUTEnv:
         out = {k: float(v[i]) for k, v in self.win.items()}
         for v in self.win.values():
             v[i] = 0.0
-        c = self.book.claim(i, self.step_idx * self.dt)
+        now = self.step_idx * self.dt
+        age_before = max((now - e.t_collect for e in self.book.open[i].values()), default=None)      # diagnostics only
+        c = self.book.claim(i, now)
+        age_after = max((now - e.t_collect for e in self.book.open[i].values()), default=None)
         for k in ("U_mature", "V_mature", "units_del_mature", "units_coll_mature", "n_mature_batches"):
             out[k] += c[k]
         out["n_immature_batches"] = c["n_immature_batches"]          # diagnostic only (not additive, not returned)
+        d = self.diag.take(i)                                          # observational window counters (read via take_window_diag)
+        d["oldest_open_age_before_claim_s"] = None if age_before is None else float(age_before)
+        d["oldest_open_age_after_claim_s"] = None if age_after is None else float(age_after)
+        self._last_diag[i] = d
         return out
+
+    def take_window_diag(self, i: int) -> dict | None:
+        """Observational counters of the window that the LAST ``pop_window_stats(i)`` closed (each returned once)."""
+        d, self._last_diag[i] = self._last_diag[i], None
+        return d
 
     def _log_episode_boundary(self) -> None:
         """Record (without changing anything) the partial-window statistics and unclaimed batches that this reset discards."""
@@ -547,6 +571,7 @@ class MultiAUVIoUTEnv:
         self.episode_boundary_log.append({
             "ended_episode_id": int(self.episode_id), "steps_run": int(self.step_idx),
             "partial_window_discarded": part,
+            "partial_window_diag_discarded": self.diag.partial(),
             "partial_window_coll_mbit_by_auv": [float(x) for x in self.win["coll_mbit"]],
             "partial_window_owned_loss_mbit_by_auv": [float(x) for x in self.win["owned_loss_mbit"]],
             "censored_open_batches": {"n_entries": len(opn), "V": float(sum(e.V for e in opn)), "units": float(sum(e.units for e in opn)),

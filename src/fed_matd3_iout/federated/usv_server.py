@@ -169,6 +169,7 @@ class USVServer:
                "rho_sem": [rho_sem(p.stats, self.use_sem) for p, _ in accepted], "rho_svc": [rho_svc(p.stats) for p, _ in accepted],
                # DIAGNOSTIC: why each component is defined/undefined (federated/relevance.py::relevance_status); never used by the update rule
                "relevance_status": [relevance_status(p.stats, self.use_sem) for p, _ in accepted],
+               "window_diag": [dict(p.diag) for p, _ in accepted],     # DIAGNOSTIC: creation metadata + fresh window counters of each update
                "Z": z.tolist(),
                "w": w.tolist(), "norms": [p.norm for p, _ in accepted], "clip_scale": scales, **diag,
                "rejected": [(p.client_id, d) for p, d in rejected], "theta_norm": float(self.theta.norm())}

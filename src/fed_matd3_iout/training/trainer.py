@@ -75,6 +75,8 @@ class Trainer:
             obs, info = env.reset(self.seed * TRAIN_OFFSET_STRIDE + ep)
             state = info["state"]
             std = self.noise.std(ep)
+            if self.proto is not None:
+                self.proto.diag_context = {"train_episode": int(ep), "noise_std": float(std)}      # observational metadata for update diagnostics
             ep_ret = np.zeros(env.M)
             t0 = time.time()
             for _ in range(env.T):
@@ -223,6 +225,9 @@ class Trainer:
         p = save_checkpoint(self.run_dir / "checkpoints", f"{tag}", payload)
         if self.server is not None:
             atomic_write_json(self.run_dir / f"aggregation_history_{tag}.json", self.server.history)
+            atomic_write_json(self.run_dir / f"update_diagnostics_{tag}.json",
+                              {"created": self.proto.created_log, "settled": self.proto.update_log,
+                               "note": "diagnostic only; join created/settled on uid; see docs/RELEVANCE_DIAGNOSTICS.md"})
             atomic_write_json(self.run_dir / f"communication_history_{tag}.json",
                               {"summary": self.proto.summary(), "server_events": self.server.events})
         return p

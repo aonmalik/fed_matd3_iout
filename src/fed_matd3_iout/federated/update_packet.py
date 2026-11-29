@@ -72,6 +72,7 @@ class UpdatePacket:
     client_resolved: bool = False     # client has processed the terminal outcome
     bytes_sent: float = 0.0           # uplink bytes actually transmitted for this update (full size once IN_FLIGHT)
     history: list = field(default_factory=list)
+    diag: dict = field(default_factory=dict)   # OBSERVATIONAL creation metadata (noise std, episode/step, window counters); never used by any rule
 
     @property
     def n_params(self) -> int:
